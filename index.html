@@ -259,7 +259,7 @@ function draw(now){
   ctx.fillStyle="#fbbf24";ctx.font="bold 22px ui-monospace,monospace";
   ctx.fillText("$"+S.score,14,42);
   ctx.fillStyle="#94a3b8";ctx.font="12px ui-monospace,monospace";
-  ctx.fillText("best "+S.best,14+ctx.measureText("$"+S.score).width+96,42);
+  ctx.fillText("best "+S.best,14+ctx.measureText("BOUNTY RUSH").width+14,20);
   ctx.textAlign="center";ctx.fillStyle=S.time<10?"#f43f5e":"#e6edf7";ctx.font="bold 20px ui-monospace,monospace";
   ctx.fillText(Math.max(0,Math.ceil(S.time))+"s",W/2,28);
   if(S.combo>1){ctx.fillStyle="#fbbf24";ctx.font="bold 13px ui-monospace,monospace";
@@ -309,6 +309,11 @@ window.__game={
     let b=bounties[0],d=1e18; for(const x of bounties){const v=dist2(x.x,x.y,player.x,player.y);if(v<d){d=v;b=x;}}
     player.x=b.x; player.y=b.y; player.tx=b.x; player.ty=b.y; return true;},
   freeze(){S.time=9999;},
+  /* tik manual: bikin hasil tes tidak bergantung pada refresh/visibilitas tab */
+  tick(ms){ const d=Math.max(0.0005,((ms||16))/1000); const n=performance.now();
+            if(S.state==="play") step(d,n); draw(n);
+            return {score:S.score,lives:S.lives,state:S.state,nB:bounties.length,nH:hazards.length,
+                    combo:S.combo,time:S.time}; },
   hitMe(){ if(!hazards.length) return false; const h=hazards[0];
     player.x=h.x; player.y=h.y; player.tx=h.x; player.ty=h.y; S.invUntil=0; return true;}
 };
