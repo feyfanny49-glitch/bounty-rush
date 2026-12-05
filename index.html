@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Bounty Rush — FeyCounter</title>
+<style>
+  :root{--bg:#080c18;--fg:#e6edf7;--cyan:#22d3ee;--gold:#fbbf24;--red:#f43f5e}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--fg);
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;touch-action:none;user-select:none}
+  #wrap{position:fixed;inset:0}
+  canvas{display:block;width:100%;height:100%}
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;
+    background:radial-gradient(circle at 50% 40%,rgba(34,211,238,.10),rgba(8,12,24,.92));backdrop-filter:blur(2px)}
+  .hide{display:none}
+  h1{font-size:clamp(28px,9vw,54px);letter-spacing:-1px;line-height:1;
+     background:linear-gradient(90deg,var(--cyan),var(--gold));-webkit-background-clip:text;background-clip:text;color:transparent}
+  h2{font-size:clamp(20px,6vw,32px)}
+  p{opacity:.82;font-size:clamp(13px,3.6vw,16px);max-width:34ch;line-height:1.5}
+  .big{font-size:clamp(40px,13vw,72px);color:var(--gold);font-weight:800;line-height:1}
+  .btn{margin-top:6px;padding:14px 28px;border-radius:999px;border:1px solid rgba(34,211,238,.5);
+    background:rgba(34,211,238,.12);color:var(--fg);font:inherit;font-size:16px;font-weight:700;
+    cursor:pointer;transition:transform .08s}
+  .btn:active{transform:scale(.95)}
+  .tag{opacity:.6;font-size:12px}
+  .row{display:flex;gap:22px;opacity:.9}
+  .row div{display:flex;flex-direction:column;gap:4px}
+  .row b{font-size:22px;color:var(--cyan)}
+  .legend{display:flex;gap:18px;font-size:13px;opacity:.85;flex-wrap:wrap;justify-content:center}
+  .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+
+  <div id="start" class="overlay">
+    <h1>BOUNTY RUSH</h1>
+    <p>Kumpulin bounty (koin emas) sebanyak mungkin. Hindari <span style="color:var(--red)">scam orb</span> merah — itu bikin rug pull.</p>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--gold)"></i>bounty +poin</span>
+      <span><i class="dot" style="background:var(--red)"></i>scam −1 nyawa</span>
+      <span><i class="dot" style="background:var(--cyan)"></i>kamu</span>
+    </div>
+    <button class="btn" id="go">MULAI ▶</button>
+    <p class="tag">Geser jari/klik buat gerak &middot; WASD/panah di laptop</p>
+  </div>
+
+  <div id="over" class="overlay hide">
+    <h2 id="otitle">GAME OVER</h2>
+    <div class="big" id="oscore">0</div>
+    <div class="row">
+      <div><span>Best</span><b id="obest">0</b></div>
+      <div><span>Bounty</span><b id="ocount">0</b></div>
+      <div><span>Combo max</span><b id="ocombo">x1</b></div>
+    </div>
+    <button class="btn" id="again">MAIN LAGI ↻</button>
+    <p class="tag" id="oshare"></p>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ---------- setup ---------- */
+const cv=document.getElementById("c"), ctx=cv.getContext("2d");
+let W=0,H=0,DPR=1;
+function resize(){
+  DPR=Math.min(window.devicePixelRatio||1,2);
+  W=cv.clientWidth; H=cv.clientHeight;
+  cv.width=Math.floor(W*DPR); cv.height=Math.floor(H*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener("resize",resize);
+
+/* ---------- audio (mulai setelah gestur pertama) ---------- */
+let AC=null;
+function beep(f,dur,type,gain){
+  try{
+    if(!AC) AC=new (window.AudioContext||window.webkitAudioContext)();
+    const o=AC.createOscillator(), g=AC.createGain();
+    o.type=type||"sine"; o.frequency.value=f;
+    g.gain.setValueAtTime(gain||0.05,AC.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001,AC.currentTime+dur);
+    o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime+dur);
+  }catch(e){}
+}
+
+/* ---------- state ---------- */
+const S={state:"menu",score:0,count:0,lives:3,time:60,combo:1,maxCombo:1,
+         comboUntil:0,invUntil:0,shake:0,flash:0,best:+(localStorage.getItem("br_best")||0)};
+const player={x:0,y:0,r:15,tx:0,ty:0,key:{}};
+let bounties=[],hazards=[],parts=[],pops=[];
+let spawnT=0,hazT=0,elapsed=0,last=0;
+const ERR=[]; addEventListener("error",e=>ERR.push(String(e.message)));
+
+const rr=(a,b)=>a+Math.random()*(b-a);
+const dist2=(ax,ay,bx,by)=>{const dx=ax-bx,dy=ay-by;return dx*dx+dy*dy;};
+const VALUES=[5,10,25,50];
+
+function reset(){
+  S.score=0;S.count=0;S.lives=3;S.time=60;S.combo=1;S.maxCombo=1;S.comboUntil=0;
+  S.invUntil=0;S.shake=0;S.flash=0;S.state="play";
+  bounties=[];hazards=[];parts=[];pops=[];spawnT=0;hazT=0;elapsed=0;
+  player.x=W/2;player.y=H/2;player.tx=player.x;player.ty=player.y;
+  for(let i=0;i<3;i++) spawnBounty();
+  spawnHazard();
+}
+function spawnBounty(){
+  const v=VALUES[(Math.random()*VALUES.length)|0];
+  const m=44;
+  bounties.push({x:rr(m,W-m),y:rr(m+70,H-m),r:11+Math.min(9,v/6),v,born:performance.now(),life:rr(6,9)});
+}
+function spawnHazard(){
+  const m=40;
+  const x=rr(m,W-m),y=rr(m+70,H-m);
+  const a=rr(0,Math.PI*2),sp=rr(45,95)*Math.min(1.9,S.tier||1);
+  hazards.push({x,y,r:16,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp});
+}
+function burst(x,y,color,n){
+  for(let i=0;i<n;i++){
+    const a=rr(0,Math.PI*2),s=rr(40,220);
+    parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:rr(.35,.8),t:0,c:color,r:rr(1.5,3.5)});
+  }
+}
+function pop(x,y,text,color){pops.push({x,y,text,c:color||"#fbbf24",t:0,life:.9});}
+
+/* ---------- input ---------- */
+function pointer(e){
+  const r=cv.getBoundingClientRect();
+  const p=e.touches?e.touches[0]:e;
+  player.tx=p.clientX-r.left; player.ty=p.clientY-r.top;
+}
+addEventListener("pointerdown",e=>{if(S.state==="play"){pointer(e);}},{passive:true});
+addEventListener("pointermove",e=>{
+  if(S.state!=="play")return;
+  if(e.pointerType!=="mouse"||e.buttons||e.pressure) pointer(e);
+},{passive:true});
+addEventListener("keydown",e=>{player.key[e.key.toLowerCase()]=true;
+  if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(e.key.toLowerCase()))e.preventDefault();});
+addEventListener("keyup",e=>{player.key[e.key.toLowerCase()]=false;});
+
+/* ---------- loop ---------- */
+function step(dt,now){
+  const sp=340;
+  let kx=(player.key["d"]||player.key["arrowright"]?1:0)-(player.key["a"]||player.key["arrowleft"]?1:0);
+  let ky=(player.key["s"]||player.key["arrowdown"]?1:0)-(player.key["w"]||player.key["arrowup"]?1:0);
+  if(kx||ky){const l=Math.hypot(kx,ky);player.x+=kx/l*sp*dt;player.y+=ky/l*sp*dt;}
+  else{const f=1-Math.pow(0.0015,dt);player.x+=(player.tx-player.x)*f;player.y+=(player.ty-player.y)*f;}
+  player.x=Math.max(player.r,Math.min(W-player.r,player.x));
+  player.y=Math.max(player.r+56,Math.min(H-player.r,player.y));
+
+  S.time-=dt; elapsed+=dt;
+  S.tier=1+elapsed/14;
+
+  spawnT-=dt;
+  if(spawnT<=0&&bounties.length<7){spawnBounty();spawnT=rr(.5,1.1);}
+  hazT-=dt;
+  const maxHaz=Math.min(2+Math.floor(elapsed/12),7);
+  if(hazT<=0&&hazards.length<maxHaz){spawnHazard();hazT=rr(1.2,2.4);}
+
+  for(let i=bounties.length-1;i>=0;i--){
+    const b=bounties[i];
+    if((now-b.born)/1000>b.life){bounties.splice(i,1);pop(b.x,b.y,"rug","#94a3b8");continue;}
+    if(dist2(b.x,b.y,player.x,player.y)<(b.r+player.r)**2){
+      if(now<S.comboUntil)S.combo=Math.min(S.combo+1,9);else S.combo=1;
+      S.comboUntil=now+2000; S.maxCombo=Math.max(S.maxCombo,S.combo);
+      const gain=b.v*S.combo;
+      S.score+=gain; S.count++;
+      burst(b.x,b.y,"#fbbf24",16); pop(b.x,b.y,"+"+gain+(S.combo>1?" x"+S.combo:""),"#fbbf24");
+      beep(520+S.combo*90,.12,"triangle",.07);
+      bounties.splice(i,1);
+    }
+  }
+  for(const h of hazards){
+    h.x+=h.vx*dt; h.y+=h.vy*dt;
+    if(h.x<h.r||h.x>W-h.r){h.vx*=-1;h.x=Math.max(h.r,Math.min(W-h.r,h.x));}
+    if(h.y<h.r+56||h.y>H-h.r){h.vy*=-1;h.y=Math.max(h.r+56,Math.min(H-h.r,h.y));}
+    if(now>S.invUntil&&dist2(h.x,h.y,player.x,player.y)<(h.r+player.r)**2){
+      S.lives--; S.invUntil=now+1400; S.combo=1; S.shake=14; S.flash=.5;
+      burst(player.x,player.y,"#f43f5e",26); pop(player.x,player.y-26,"RUG PULL!","#f43f5e");
+      beep(150,.3,"sawtooth",.09);
+      if(S.lives<=0){gameOver();}
+    }
+  }
+  if(S.time<=0) gameOver();
+  return dt;
+}
+
+function gameOver(){
+  S.state="over";
+  if(S.score>S.best){S.best=S.score;localStorage.setItem("br_best",S.best);}
+  document.getElementById("oscore").textContent=S.score;
+  document.getElementById("obest").textContent=S.best;
+  document.getElementById("ocount").textContent=S.count;
+  document.getElementById("ocombo").textContent="x"+S.maxCombo;
+  document.getElementById("oshare").textContent=
+    "FeyCounter Bounty Rush — skor "+S.score+" ("+S.count+" bounty). Kalahin gua.";
+  document.getElementById("over").classList.remove("hide");
+}
+
+/* ---------- draw ---------- */
+function draw(now){
+  ctx.save();
+  if(S.shake>0){const s=S.shake;ctx.translate(rr(-s,s)*.4,rr(-s,s)*.4);}
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,"#0b1224");g.addColorStop(1,"#070a14");
+  ctx.fillStyle=g;ctx.fillRect(-30,-30,W+60,H+60);
+
+  ctx.globalAlpha=.35;ctx.strokeStyle="#1e293b";ctx.lineWidth=1;
+  for(let x=0;x<W;x+=44){ctx.beginPath();ctx.moveTo(x,56);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=56;y<H;y+=44){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  ctx.globalAlpha=1;
+
+  for(const p of parts){
+    const a=1-p.t/p.life; ctx.globalAlpha=Math.max(0,a);
+    ctx.fillStyle=p.c; ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,7); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  for(const b of bounties){
+    const left=1-(now-b.born)/1000/b.life;
+    const blink=left<.28?(Math.sin(now/90)+1)/2*.5+.5:1;
+    ctx.globalAlpha=blink;
+    ctx.shadowColor="#fbbf24";ctx.shadowBlur=18;
+    ctx.fillStyle="#fbbf24";ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.fill();
+    ctx.shadowBlur=0;ctx.globalAlpha=1;
+    ctx.fillStyle="#1c1403";ctx.font="bold "+Math.round(b.r*.95)+"px ui-monospace,monospace";
+    ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("$",b.x,b.y+1);
+  }
+  for(const h of hazards){
+    ctx.shadowColor="#f43f5e";ctx.shadowBlur=16;
+    ctx.fillStyle="#f43f5e";ctx.beginPath();ctx.arc(h.x,h.y,h.r,0,7);ctx.fill();
+    ctx.shadowBlur=0;
+    ctx.fillStyle="#2a0710";ctx.font="bold 13px ui-monospace,monospace";
+    ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("!",h.x,h.y+1);
+  }
+  const inv=now<S.invUntil&&((now/90)|0)%2===0;
+  if(S.state!=="over"){
+    ctx.globalAlpha=inv?.35:1;
+    ctx.shadowColor="#22d3ee";ctx.shadowBlur=22;
+    ctx.fillStyle="#22d3ee";ctx.beginPath();ctx.arc(player.x,player.y,player.r,0,7);ctx.fill();
+    ctx.shadowBlur=0;ctx.fillStyle="#04222b";
+    ctx.font="bold 15px ui-monospace,monospace";ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText("▲",player.x,player.y+1);ctx.globalAlpha=1;
+  }
+  for(const p of pops){
+    const a=Math.max(0,1-p.t/p.life);
+    ctx.globalAlpha=a;ctx.fillStyle=p.c;ctx.font="bold 15px ui-monospace,monospace";
+    ctx.textAlign="center";ctx.fillText(p.text,p.x,p.y-p.t*34);ctx.globalAlpha=1;
+  }
+  ctx.restore();
+
+  // HUD
+  ctx.fillStyle="rgba(8,12,24,.72)";ctx.fillRect(0,0,W,56);
+  ctx.fillStyle="#22d3ee";ctx.font="bold 13px ui-monospace,monospace";ctx.textAlign="left";ctx.textBaseline="middle";
+  ctx.fillText("BOUNTY RUSH",14,20);
+  ctx.fillStyle="#fbbf24";ctx.font="bold 22px ui-monospace,monospace";
+  ctx.fillText("$"+S.score,14,42);
+  ctx.fillStyle="#94a3b8";ctx.font="12px ui-monospace,monospace";
+  ctx.fillText("best "+S.best,14+ctx.measureText("$"+S.score).width+96,42);
+  ctx.textAlign="center";ctx.fillStyle=S.time<10?"#f43f5e":"#e6edf7";ctx.font="bold 20px ui-monospace,monospace";
+  ctx.fillText(Math.max(0,Math.ceil(S.time))+"s",W/2,28);
+  if(S.combo>1){ctx.fillStyle="#fbbf24";ctx.font="bold 13px ui-monospace,monospace";
+    ctx.fillText("COMBO x"+S.combo,W/2,46);}
+  ctx.textAlign="right";
+  for(let i=0;i<3;i++){ctx.fillStyle=i<S.lives?"#f43f5e":"rgba(148,163,184,.3)";
+    ctx.beginPath();ctx.arc(W-22-i*22,28,7,0,7);ctx.fill();}
+
+  if(S.flash>0){ctx.fillStyle="rgba(244,63,94,"+(S.flash*.5)+")";ctx.fillRect(0,0,W,H);}
+}
+
+function frame(t){
+  const now=t; let dt=last?Math.min((t-last)/1000,.05):0; last=t;
+  if(S.state==="play") step(dt,now);
+  else if(S.state==="over"||S.state==="menu"){ // tetap animasi partikel
+    for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.t+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.96;p.vy*=.96;if(p.t>=p.life)parts.splice(i,1);}
+  }
+  for(let i=0;i<parts.length;i++){const p=parts[i];p.t+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.96;p.vy*=.96;if(p.t>=p.life)parts.splice(i,1);}
+  for(let i=pops.length-1;i>=0;i--){pops[i].t+=dt;if(pops[i].t>=pops[i].life)pops.splice(i,1);}
+  S.shake=Math.max(0,S.shake-dt*40); S.flash=Math.max(0,S.flash-dt*1.6);
+  draw(now);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- start ulang ---------- */
+function startGame(){
+  document.getElementById("start").classList.add("hide");
+  document.getElementById("over").classList.add("hide");
+  resize(); reset(); last=0; beep(660,.12,"sine",.06);
+}
+document.getElementById("go").addEventListener("click",startGame);
+document.getElementById("again").addEventListener("click",startGame);
+addEventListener("pointerdown",()=>{if(S.state==="menu")startGame();},{passive:true});
+addEventListener("keydown",e=>{if(S.state==="menu"&&(e.key===" "||e.key==="Enter"))startGame();});
+
+resize();
+requestAnimationFrame(frame);
+
+/* ---------- hook tes otomatis ---------- */
+window.__game={
+  get state(){return S.state;}, get score(){return S.score;}, get lives(){return S.lives;},
+  get count(){return S.count;}, get time(){return S.time;}, get best(){return S.best;},
+  get nBounties(){return bounties.length;}, get nHazards(){return hazards.length;},
+  get errs(){return ERR.slice();}, values:VALUES.slice(),
+  start:startGame,
+  toNearest(){ if(!bounties.length) return false;
+    let b=bounties[0],d=1e18; for(const x of bounties){const v=dist2(x.x,x.y,player.x,player.y);if(v<d){d=v;b=x;}}
+    player.x=b.x; player.y=b.y; player.tx=b.x; player.ty=b.y; return true;},
+  freeze(){S.time=9999;},
+  hitMe(){ if(!hazards.length) return false; const h=hazards[0];
+    player.x=h.x; player.y=h.y; player.tx=h.x; player.ty=h.y; S.invUntil=0; return true;}
+};
+</script>
+</body>
+</html>
